@@ -1,0 +1,1603 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Запуск игры</title>
+  <meta http-equiv="refresh" content="0; url=./game.html" />
+</head>
+<body>
+  <p>Если перенаправление не сработало, откройте <a href="./game.html">game.html</a>.</p>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Погоня за электронным зайцем (автономная версия)</title>
+  <style>
+    :root { color-scheme: dark; --bg:#101726; --panel:#18243a; --accent:#33d1ff; --dog1:#ff9a3c; --dog2:#8ce35d; --text:#ecf2ff; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", Tahoma, sans-serif; }
+    body { min-height: 100vh; background: radial-gradient(circle at top, #182846, var(--bg) 70%); color: var(--text); display: flex; justify-content: center; align-items: center; padding: 18px; }
+    .game-wrap { width: min(1100px,100%); display:grid; gap:12px; }
+    .hud { background: var(--panel); border:1px solid #2a3c60; border-radius:14px; padding:12px; display:grid; gap:10px; }
+    .stats { display:grid; grid-template-columns: repeat(5,minmax(120px,1fr)); gap:8px; }
+    .card { background:#111c2f; border:1px solid #233554; border-radius:10px; padding:8px 10px; }
+    .label { font-size:12px; opacity:.85; margin-bottom:3px; }
+    .value { font-size:21px; font-weight:700; }
+    .dog1 { color: var(--dog1); } .dog2 { color: var(--dog2); }
+    .controls { font-size:14px; line-height:1.35; opacity:.95; }
+    .setup { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    input,select,button { border-radius:10px; border:1px solid #2f4671; padding:9px 12px; background:#0f1829; color:var(--text); font-weight:600; }
+    button { border:none; background:var(--accent); color:#06202a; cursor:pointer; padding-inline:16px; }
+    #status { color:#ffd8e3; min-height:18px; font-size:13px; }
+    .records { background:#111c2f; border:1px solid #233554; border-radius:10px; padding:10px; }
+    .records ol { margin-left:20px; line-height:1.45; font-size:14px; }
+    #game { width:100%; aspect-ratio:16/9; border-radius:14px; border:1px solid #2a3c60; box-shadow:0 12px 28px rgba(0,0,0,.35); background:#0d1423; }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <div class="hud">
+      <div class="stats">
+        <div class="card"><div class="label">Время</div><div class="value" id="time">60</div></div>
+        <div class="card"><div class="label">Общие очки</div><div class="value" id="totalScore">0</div></div>
+        <div class="card"><div class="label dog1">Борзая 1</div><div class="value dog1" id="dog1Score">0</div></div>
+        <div class="card"><div class="label dog2">Борзая 2</div><div class="value dog2" id="dog2Score">0</div></div>
+        <div class="card"><div class="label">Сложность</div><div class="value" id="modeBadge">Нормально</div></div>
+      </div>
+      <div class="controls">Автономная версия без библиотек: работает локально и на хостинге. Борзая 1: WASD, Борзая 2: стрелки. Лес с препятствиями и псевдо‑3D видом.</div>
+      <div class="setup">
+        <input id="playerName" type="text" maxlength="16" value="Игрок" />
+        <select id="difficulty"><option value="easy">Легко</option><option value="normal" selected>Нормально</option><option value="hard">Сложно</option></select>
+        <button id="restartBtn">Новый забег</button>
+        <button id="clearRecordsBtn" type="button">Сброс рекордов</button>
+      </div>
+      <div id="status"></div>
+      <div class="records"><div class="label">Таблица рекордов (топ-5)</div><ol id="recordsList"></ol></div>
+    </div>
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const timeEl = document.getElementById("time");
+    const totalScoreEl = document.getElementById("totalScore");
+    const dog1ScoreEl = document.getElementById("dog1Score");
+    const dog2ScoreEl = document.getElementById("dog2Score");
+    const modeBadge = document.getElementById("modeBadge");
+    const difficultyEl = document.getElementById("difficulty");
+    const restartBtn = document.getElementById("restartBtn");
+    const clearRecordsBtn = document.getElementById("clearRecordsBtn");
+    const recordsList = document.getElementById("recordsList");
+    const playerNameEl = document.getElementById("playerName");
+    const statusEl = document.getElementById("status");
+
+    const GAME_TIME = 60;
+    const RECORDS_KEY = "borzoi-rabbit-records-autonomous";
+    const keys = Object.create(null);
+    const DIFFICULTY = {
+      easy: { label: "Легко", dogSpeed: 145, rabbitBase: 90, rabbitMax: 150, treeCount: 16 },
+      normal: { label: "Нормально", dogSpeed: 155, rabbitBase: 105, rabbitMax: 180, treeCount: 22 },
+      hard: { label: "Сложно", dogSpeed: 165, rabbitBase: 120, rabbitMax: 215, treeCount: 28 }
+    };
+    const state = { running: true, finished: false, timeLeft: GAME_TIME, totalScore: 0, dog1Score: 0, dog2Score: 0, difficulty: "normal", rabbitSpeed: DIFFICULTY.normal.rabbitBase };
+    const world = { width: 1200, height: 760 };
+    const dog1 = { x: 180, y: 390, r: 24, color: "#ff9a3c", label: "1" };
+    const dog2 = { x: 1020, y: 390, r: 24, color: "#8ce35d", label: "2" };
+    const rabbit = { x: 600, y: 390, r: 18, color: "#f08cff" };
+    const trees = [];
+    let timerInterval = null;
+    let prev = performance.now();
+
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    const safeName = (v) => { const t = (v || "").trim(); return t ? t.slice(0, 16) : "Игрок"; };
+    const randomWorldPoint = (margin) => ({ x: margin + Math.random() * (world.width - margin * 2), y: margin + Math.random() * (world.height - margin * 2) });
+
+    function collidesWithTrees(x, y, radius) {
+      for (const t of trees) {
+        const dx = x - t.x;
+        const dy = y - t.y;
+        if (dx * dx + dy * dy < (radius + t.r) * (radius + t.r)) return true;
+      }
+      return false;
+    }
+
+    function placeEntity(entity, margin) {
+      for (let i = 0; i < 200; i += 1) {
+        const p = randomWorldPoint(margin);
+        if (!collidesWithTrees(p.x, p.y, entity.r)) { entity.x = p.x; entity.y = p.y; return; }
+      }
+      entity.x = world.width / 2; entity.y = world.height / 2;
+    }
+
+    function rebuildForest() {
+      trees.length = 0;
+      const count = DIFFICULTY[state.difficulty].treeCount;
+      for (let i = 0; i < count; i += 1) {
+        const p = randomWorldPoint(80);
+        trees.push({ x: p.x, y: p.y, r: 34 + Math.random() * 10, h: 70 + Math.random() * 35 });
+      }
+    }
+
+    function setDifficulty(mode) {
+      state.difficulty = mode;
+      modeBadge.textContent = DIFFICULTY[mode].label;
+      rebuildForest();
+    }
+
+    function updateHud() {
+      timeEl.textContent = String(state.timeLeft);
+      totalScoreEl.textContent = String(state.totalScore);
+      dog1ScoreEl.textContent = String(state.dog1Score);
+      dog2ScoreEl.textContent = String(state.dog2Score);
+    }
+
+    function moveEntity(entity, dx, dy, speed, dt) {
+      if (dx === 0 && dy === 0) return;
+      const len = Math.hypot(dx, dy);
+      const nx = dx / len;
+      const ny = dy / len;
+      const nxPos = clamp(entity.x + nx * speed * dt, entity.r, world.width - entity.r);
+      const nyPos = clamp(entity.y + ny * speed * dt, entity.r, world.height - entity.r);
+      if (!collidesWithTrees(nxPos, nyPos, entity.r - 2)) { entity.x = nxPos; entity.y = nyPos; }
+    }
+
+    function moveRabbit(dt) {
+      const hunter = distance(rabbit, dog1) < distance(rabbit, dog2) ? dog1 : dog2;
+      moveEntity(rabbit, rabbit.x - hunter.x, rabbit.y - hunter.y, state.rabbitSpeed, dt);
+    }
+
+    function checkCatch() {
+      const d1 = distance(rabbit, dog1);
+      const d2 = distance(rabbit, dog2);
+      if (d1 <= 38 || d2 <= 38) {
+        state.totalScore += 10;
+        if (d1 <= d2) state.dog1Score += 1; else state.dog2Score += 1;
+        placeEntity(rabbit, 50);
+      }
+    }
+
+    function project(x, y, z) {
+      const horizon = canvas.height * 0.22;
+      const depth = clamp((y / world.height) * 0.9 + 0.15, 0.15, 1.05);
+      return { sx: (x / world.width) * canvas.width, sy: horizon + depth * (canvas.height - horizon) - z * depth, scale: depth };
+    }
+
+    function drawTree(t) {
+      const p = project(t.x, t.y, 0);
+      const trunkW = 10 * p.scale;
+      const trunkH = t.h * 0.52 * p.scale;
+      const crownR = t.r * 1.1 * p.scale;
+      ctx.fillStyle = "#6f4a2b";
+      ctx.fillRect(p.sx - trunkW / 2, p.sy - trunkH, trunkW, trunkH);
+      ctx.fillStyle = "#2f7b2b";
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy - trunkH, crownR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawDog(d) {
+      const p = project(d.x, d.y, 0);
+      const r = d.r * p.scale;
+      ctx.fillStyle = d.color;
+      ctx.beginPath();
+      ctx.ellipse(p.sx, p.sy - r * 0.1, r * 1.2, r * 0.85, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#0b111b";
+      ctx.font = "bold " + Math.max(12, 12 * p.scale) + "px Segoe UI";
+      ctx.textAlign = "center";
+      ctx.fillText(d.label, p.sx, p.sy + 4 * p.scale);
+    }
+
+    function drawRabbit(r) {
+      const p = project(r.x, r.y, 0);
+      const rr = r.r * p.scale;
+      ctx.fillStyle = r.color;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, rr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = Math.max(1, 1.6 * p.scale);
+      ctx.beginPath();
+      ctx.moveTo(p.sx - rr * 0.5, p.sy - rr * 0.7);
+      ctx.lineTo(p.sx - rr * 0.35, p.sy - rr * 1.7);
+      ctx.lineTo(p.sx - rr * 0.1, p.sy - rr * 0.75);
+      ctx.moveTo(p.sx + rr * 0.5, p.sy - rr * 0.7);
+      ctx.lineTo(p.sx + rr * 0.35, p.sy - rr * 1.7);
+      ctx.lineTo(p.sx + rr * 0.1, p.sy - rr * 0.75);
+      ctx.stroke();
+    }
+
+    function drawForest() {
+      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      sky.addColorStop(0, "#0a1830");
+      sky.addColorStop(0.45, "#1b2d4e");
+      sky.addColorStop(1, "#284526");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const items = trees.map((t) => ({ type: "tree", y: t.y, obj: t }));
+      items.push({ type: "dog1", y: dog1.y, obj: dog1 }, { type: "dog2", y: dog2.y, obj: dog2 }, { type: "rabbit", y: rabbit.y, obj: rabbit });
+      items.sort((a, b) => a.y - b.y);
+
+      for (const item of items) {
+        if (item.type === "tree") drawTree(item.obj);
+        else if (item.type === "rabbit") drawRabbit(item.obj);
+        else drawDog(item.obj);
+      }
+    }
+
+    function loadRecords() {
+      try {
+        const raw = localStorage.getItem(RECORDS_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveRecords(records) { localStorage.setItem(RECORDS_KEY, JSON.stringify(records.slice(0, 5))); }
+
+    function renderRecords() {
+      const records = loadRecords();
+      recordsList.innerHTML = "";
+      if (records.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = "Пока нет рекордов.";
+        recordsList.appendChild(li);
+        return;
+      }
+      for (const rec of records) {
+        const li = document.createElement("li");
+        li.textContent = rec.name + " — " + rec.score + " очк. (" + rec.mode + ")";
+        recordsList.appendChild(li);
+      }
+    }
+
+    function registerRecord() {
+      try {
+        const records = loadRecords();
+        records.push({ name: safeName(playerNameEl.value), score: state.totalScore, mode: DIFFICULTY[state.difficulty].label });
+        records.sort((a, b) => b.score - a.score);
+        saveRecords(records);
+        renderRecords();
+      } catch {
+        statusEl.textContent = "Браузер заблокировал сохранение рекордов.";
+      }
+    }
+
+    function resetGame() {
+      state.running = true;
+      state.finished = false;
+      state.timeLeft = GAME_TIME;
+      state.totalScore = 0;
+      state.dog1Score = 0;
+      state.dog2Score = 0;
+      state.rabbitSpeed = DIFFICULTY[state.difficulty].rabbitBase;
+      statusEl.textContent = "";
+      placeEntity(dog1, 60);
+      placeEntity(dog2, 60);
+      placeEntity(rabbit, 60);
+      updateHud();
+    }
+
+    function startTimer() {
+      if (timerInterval) clearInterval(timerInterval);
+      timerInterval = setInterval(() => {
+        if (!state.running) return;
+        state.timeLeft -= 1;
+        const p = 1 - state.timeLeft / GAME_TIME;
+        state.rabbitSpeed = DIFFICULTY[state.difficulty].rabbitBase + (DIFFICULTY[state.difficulty].rabbitMax - DIFFICULTY[state.difficulty].rabbitBase) * p;
+        if (state.timeLeft <= 0) {
+          state.timeLeft = 0;
+          state.running = false;
+          if (!state.finished) {
+            state.finished = true;
+            registerRecord();
+            statusEl.textContent = "Финиш! Нажми «Новый забег».";
+          }
+        }
+        updateHud();
+      }, 1000);
+    }
+
+    function startNewRun() {
+      keys.KeyW = keys.KeyA = keys.KeyS = keys.KeyD = false;
+      keys.ArrowUp = keys.ArrowDown = keys.ArrowLeft = keys.ArrowRight = false;
+      setDifficulty(difficultyEl.value);
+      resetGame();
+      prev = performance.now();
+      startTimer();
+    }
+
+    function animate(now) {
+      const dt = Math.min((now - prev) / 1000, 0.033);
+      prev = now;
+      if (state.running) {
+        let d1x = 0, d1y = 0;
+        if (keys.KeyW) d1y -= 1;
+        if (keys.KeyS) d1y += 1;
+        if (keys.KeyA) d1x -= 1;
+        if (keys.KeyD) d1x += 1;
+        moveEntity(dog1, d1x, d1y, DIFFICULTY[state.difficulty].dogSpeed, dt);
+
+        let d2x = 0, d2y = 0;
+        if (keys.ArrowUp) d2y -= 1;
+        if (keys.ArrowDown) d2y += 1;
+        if (keys.ArrowLeft) d2x -= 1;
+        if (keys.ArrowRight) d2x += 1;
+        moveEntity(dog2, d2x, d2y, DIFFICULTY[state.difficulty].dogSpeed, dt);
+
+        moveRabbit(dt);
+        checkCatch();
+      }
+      drawForest();
+      requestAnimationFrame(animate);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (["KeyW","KeyA","KeyS","KeyD","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+    restartBtn.addEventListener("click", startNewRun);
+    difficultyEl.addEventListener("change", startNewRun);
+    clearRecordsBtn.addEventListener("click", () => { localStorage.removeItem(RECORDS_KEY); renderRecords(); });
+
+    renderRecords();
+    startNewRun();
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Погоня за электронным зайцем (автономная версия)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101726;
+      --panel: #18243a;
+      --accent: #33d1ff;
+      --dog1: #ff9a3c;
+      --dog2: #8ce35d;
+      --text: #ecf2ff;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+    }
+
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #182846, var(--bg) 70%);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 18px;
+    }
+
+    .game-wrap {
+      width: min(1100px, 100%);
+      display: grid;
+      gap: 12px;
+    }
+
+    .hud {
+      background: var(--panel);
+      border: 1px solid #2a3c60;
+      border-radius: 14px;
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(120px, 1fr));
+      gap: 8px;
+    }
+
+    .card {
+      background: #111c2f;
+      border: 1px solid #233554;
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+
+    .label {
+      font-size: 12px;
+      opacity: 0.85;
+      margin-bottom: 3px;
+    }
+
+    .value {
+      font-size: 21px;
+      font-weight: 700;
+    }
+
+    .dog1 {
+      color: var(--dog1);
+    }
+
+    .dog2 {
+      color: var(--dog2);
+    }
+
+    .controls {
+      font-size: 14px;
+      line-height: 1.35;
+      opacity: 0.95;
+    }
+
+    .setup {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    input,
+    select,
+    button {
+      border-radius: 10px;
+      border: 1px solid #2f4671;
+      padding: 9px 12px;
+      background: #0f1829;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    button {
+      border: none;
+      background: var(--accent);
+      color: #06202a;
+      cursor: pointer;
+      padding-inline: 16px;
+    }
+
+    #status {
+      color: #ffd8e3;
+      min-height: 18px;
+      font-size: 13px;
+    }
+
+    .records {
+      background: #111c2f;
+      border: 1px solid #233554;
+      border-radius: 10px;
+      padding: 10px;
+    }
+
+    .records ol {
+      margin-left: 20px;
+      line-height: 1.45;
+      font-size: 14px;
+    }
+
+    #game {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 14px;
+      border: 1px solid #2a3c60;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+      background: #0d1423;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <div class="hud">
+      <div class="stats">
+        <div class="card"><div class="label">Время</div><div class="value" id="time">60</div></div>
+        <div class="card"><div class="label">Общие очки</div><div class="value" id="totalScore">0</div></div>
+        <div class="card"><div class="label dog1">Борзая 1</div><div class="value dog1" id="dog1Score">0</div></div>
+        <div class="card"><div class="label dog2">Борзая 2</div><div class="value dog2" id="dog2Score">0</div></div>
+        <div class="card"><div class="label">Сложность</div><div class="value" id="modeBadge">Нормально</div></div>
+      </div>
+
+      <div class="controls">
+        Автономная версия без библиотек: работает локально и на хостинге. Борзая 1: WASD, Борзая 2: стрелки.
+        Лес с препятствиями и псевдо‑3D видом.
+      </div>
+
+      <div class="setup">
+        <input id="playerName" type="text" maxlength="16" value="Игрок" />
+        <select id="difficulty">
+          <option value="easy">Легко</option>
+          <option value="normal" selected>Нормально</option>
+          <option value="hard">Сложно</option>
+        </select>
+        <button id="restartBtn">Новый забег</button>
+        <button id="clearRecordsBtn" type="button">Сброс рекордов</button>
+      </div>
+
+      <div id="status"></div>
+
+      <div class="records">
+        <div class="label">Таблица рекордов (топ-5)</div>
+        <ol id="recordsList"></ol>
+      </div>
+    </div>
+
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const timeEl = document.getElementById("time");
+    const totalScoreEl = document.getElementById("totalScore");
+    const dog1ScoreEl = document.getElementById("dog1Score");
+    const dog2ScoreEl = document.getElementById("dog2Score");
+    const modeBadge = document.getElementById("modeBadge");
+    const difficultyEl = document.getElementById("difficulty");
+    const restartBtn = document.getElementById("restartBtn");
+    const clearRecordsBtn = document.getElementById("clearRecordsBtn");
+    const recordsList = document.getElementById("recordsList");
+    const playerNameEl = document.getElementById("playerName");
+    const statusEl = document.getElementById("status");
+
+    const GAME_TIME = 60;
+    const RECORDS_KEY = "borzoi-rabbit-records-autonomous";
+    const keys = Object.create(null);
+
+    const DIFFICULTY = {
+      easy: { label: "Легко", dogSpeed: 145, rabbitBase: 90, rabbitMax: 150, treeCount: 16 },
+      normal: { label: "Нормально", dogSpeed: 155, rabbitBase: 105, rabbitMax: 180, treeCount: 22 },
+      hard: { label: "Сложно", dogSpeed: 165, rabbitBase: 120, rabbitMax: 215, treeCount: 28 }
+    };
+
+    const state = {
+      running: true,
+      finished: false,
+      timeLeft: GAME_TIME,
+      totalScore: 0,
+      dog1Score: 0,
+      dog2Score: 0,
+      difficulty: "normal",
+      rabbitSpeed: DIFFICULTY.normal.rabbitBase
+    };
+
+    const world = {
+      width: 1200,
+      height: 760
+    };
+
+    const dog1 = { x: 180, y: 390, r: 24, color: "#ff9a3c", label: "1" };
+    const dog2 = { x: 1020, y: 390, r: 24, color: "#8ce35d", label: "2" };
+    const rabbit = { x: 600, y: 390, r: 18, color: "#f08cff" };
+    const trees = [];
+
+    let timerInterval = null;
+    let prev = performance.now();
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function distance(a, b) {
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      return Math.hypot(dx, dy);
+    }
+
+    function safeName(v) {
+      const t = (v || "").trim();
+      return t ? t.slice(0, 16) : "Игрок";
+    }
+
+    function setDifficulty(mode) {
+      state.difficulty = mode;
+      modeBadge.textContent = DIFFICULTY[mode].label;
+      rebuildForest();
+    }
+
+    function randomWorldPoint(margin) {
+      return {
+        x: margin + Math.random() * (world.width - margin * 2),
+        y: margin + Math.random() * (world.height - margin * 2)
+      };
+    }
+
+    function collidesWithTrees(x, y, radius) {
+      for (const t of trees) {
+        const dx = x - t.x;
+        const dy = y - t.y;
+        if (dx * dx + dy * dy < (radius + t.r) * (radius + t.r)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function placeEntity(entity, margin) {
+      for (let i = 0; i < 200; i += 1) {
+        const p = randomWorldPoint(margin);
+        if (!collidesWithTrees(p.x, p.y, entity.r)) {
+          entity.x = p.x;
+          entity.y = p.y;
+          return;
+        }
+      }
+      entity.x = world.width / 2;
+      entity.y = world.height / 2;
+    }
+
+    function rebuildForest() {
+      trees.length = 0;
+      const count = DIFFICULTY[state.difficulty].treeCount;
+      for (let i = 0; i < count; i += 1) {
+        const p = randomWorldPoint(80);
+        trees.push({ x: p.x, y: p.y, r: 34 + Math.random() * 10, h: 70 + Math.random() * 35 });
+      }
+    }
+
+    function updateHud() {
+      timeEl.textContent = state.timeLeft.toString();
+      totalScoreEl.textContent = state.totalScore.toString();
+      dog1ScoreEl.textContent = state.dog1Score.toString();
+      dog2ScoreEl.textContent = state.dog2Score.toString();
+    }
+
+    function moveEntity(entity, dx, dy, speed, dt) {
+      if (dx === 0 && dy === 0) {
+        return;
+      }
+      const len = Math.hypot(dx, dy);
+      const nx = dx / len;
+      const ny = dy / len;
+
+      const nxPos = clamp(entity.x + nx * speed * dt, entity.r, world.width - entity.r);
+      const nyPos = clamp(entity.y + ny * speed * dt, entity.r, world.height - entity.r);
+      if (!collidesWithTrees(nxPos, nyPos, entity.r - 2)) {
+        entity.x = nxPos;
+        entity.y = nyPos;
+      }
+    }
+
+    function moveRabbit(dt) {
+      const d1 = distance(rabbit, dog1);
+      const d2 = distance(rabbit, dog2);
+      const hunter = d1 < d2 ? dog1 : dog2;
+      moveEntity(rabbit, rabbit.x - hunter.x, rabbit.y - hunter.y, state.rabbitSpeed, dt);
+    }
+
+    function checkCatch() {
+      const d1 = distance(rabbit, dog1);
+      const d2 = distance(rabbit, dog2);
+      if (d1 <= 38 || d2 <= 38) {
+        state.totalScore += 10;
+        if (d1 <= d2) {
+          state.dog1Score += 1;
+        } else {
+          state.dog2Score += 1;
+        }
+        placeEntity(rabbit, 50);
+      }
+    }
+
+    function project(x, y, z) {
+      const horizon = canvas.height * 0.22;
+      const depth = clamp((y / world.height) * 0.9 + 0.15, 0.15, 1.05);
+      return {
+        sx: (x / world.width) * canvas.width,
+        sy: horizon + depth * (canvas.height - horizon) - z * depth,
+        scale: depth
+      };
+    }
+
+    function drawForest() {
+      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      sky.addColorStop(0, "#0a1830");
+      sky.addColorStop(0.45, "#1b2d4e");
+      sky.addColorStop(1, "#284526");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const items = [];
+      for (const t of trees) {
+        items.push({ type: "tree", y: t.y, obj: t });
+      }
+      items.push({ type: "dog1", y: dog1.y, obj: dog1 });
+      items.push({ type: "dog2", y: dog2.y, obj: dog2 });
+      items.push({ type: "rabbit", y: rabbit.y, obj: rabbit });
+      items.sort((a, b) => a.y - b.y);
+
+      for (const item of items) {
+        if (item.type === "tree") {
+          drawTree(item.obj);
+        } else if (item.type === "rabbit") {
+          drawRabbit(item.obj);
+        } else {
+          drawDog(item.obj);
+        }
+      }
+    }
+
+    function drawTree(t) {
+      const p = project(t.x, t.y, 0);
+      const trunkW = 10 * p.scale;
+      const trunkH = (t.h * 0.52) * p.scale;
+      const crownR = (t.r * 1.1) * p.scale;
+
+      ctx.fillStyle = "#6f4a2b";
+      ctx.fillRect(p.sx - trunkW / 2, p.sy - trunkH, trunkW, trunkH);
+
+      ctx.fillStyle = "#2f7b2b";
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy - trunkH, crownR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawDog(d) {
+      const p = project(d.x, d.y, 0);
+      const r = d.r * p.scale;
+      ctx.fillStyle = d.color;
+      ctx.beginPath();
+      ctx.ellipse(p.sx, p.sy - r * 0.1, r * 1.2, r * 0.85, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#0b111b";
+      ctx.font = "bold " + Math.max(12, 12 * p.scale) + "px Segoe UI";
+      ctx.textAlign = "center";
+      ctx.fillText(d.label, p.sx, p.sy + 4 * p.scale);
+    }
+
+    function drawRabbit(r) {
+      const p = project(r.x, r.y, 0);
+      const rr = r.r * p.scale;
+      ctx.fillStyle = r.color;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, rr, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.max(1, 1.6 * p.scale);
+      ctx.beginPath();
+      ctx.moveTo(p.sx - rr * 0.5, p.sy - rr * 0.7);
+      ctx.lineTo(p.sx - rr * 0.35, p.sy - rr * 1.7);
+      ctx.lineTo(p.sx - rr * 0.1, p.sy - rr * 0.75);
+      ctx.moveTo(p.sx + rr * 0.5, p.sy - rr * 0.7);
+      ctx.lineTo(p.sx + rr * 0.35, p.sy - rr * 1.7);
+      ctx.lineTo(p.sx + rr * 0.1, p.sy - rr * 0.75);
+      ctx.stroke();
+    }
+
+    function loadRecords() {
+      try {
+        const raw = localStorage.getItem(RECORDS_KEY);
+        if (!raw) {
+          return [];
+        }
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function saveRecords(records) {
+      localStorage.setItem(RECORDS_KEY, JSON.stringify(records.slice(0, 5)));
+    }
+
+    function renderRecords() {
+      const records = loadRecords();
+      recordsList.innerHTML = "";
+      if (records.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = "Пока нет рекордов.";
+        recordsList.appendChild(li);
+        return;
+      }
+      for (const rec of records) {
+        const li = document.createElement("li");
+        li.textContent = rec.name + " — " + rec.score + " очк. (" + rec.mode + ")";
+        recordsList.appendChild(li);
+      }
+    }
+
+    function registerRecord() {
+      try {
+        const records = loadRecords();
+        records.push({
+          name: safeName(playerNameEl.value),
+          score: state.totalScore,
+          mode: DIFFICULTY[state.difficulty].label
+        });
+        records.sort((a, b) => b.score - a.score);
+        saveRecords(records);
+        renderRecords();
+      } catch (err) {
+        statusEl.textContent = "Браузер заблокировал сохранение рекордов.";
+      }
+    }
+
+    function resetGame() {
+      state.running = true;
+      state.finished = false;
+      state.timeLeft = GAME_TIME;
+      state.totalScore = 0;
+      state.dog1Score = 0;
+      state.dog2Score = 0;
+      state.rabbitSpeed = DIFFICULTY[state.difficulty].rabbitBase;
+      statusEl.textContent = "";
+
+      placeEntity(dog1, 60);
+      placeEntity(dog2, 60);
+      placeEntity(rabbit, 60);
+      updateHud();
+    }
+
+    function startTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+      }
+      timerInterval = setInterval(() => {
+        if (!state.running) {
+          return;
+        }
+        state.timeLeft -= 1;
+        const p = 1 - state.timeLeft / GAME_TIME;
+        state.rabbitSpeed =
+          DIFFICULTY[state.difficulty].rabbitBase +
+          (DIFFICULTY[state.difficulty].rabbitMax - DIFFICULTY[state.difficulty].rabbitBase) * p;
+
+        if (state.timeLeft <= 0) {
+          state.timeLeft = 0;
+          state.running = false;
+          if (!state.finished) {
+            state.finished = true;
+            registerRecord();
+            statusEl.textContent = "Финиш! Нажми «Новый забег».";
+          }
+        }
+        updateHud();
+      }, 1000);
+    }
+
+    function startNewRun() {
+      keys["KeyW"] = false;
+      keys["KeyA"] = false;
+      keys["KeyS"] = false;
+      keys["KeyD"] = false;
+      keys["ArrowUp"] = false;
+      keys["ArrowDown"] = false;
+      keys["ArrowLeft"] = false;
+      keys["ArrowRight"] = false;
+
+      setDifficulty(difficultyEl.value);
+      resetGame();
+      prev = performance.now();
+      startTimer();
+    }
+
+    function animate(now) {
+      const dt = Math.min((now - prev) / 1000, 0.033);
+      prev = now;
+
+      if (state.running) {
+        let d1x = 0;
+        let d1y = 0;
+        if (keys["KeyW"]) d1y -= 1;
+        if (keys["KeyS"]) d1y += 1;
+        if (keys["KeyA"]) d1x -= 1;
+        if (keys["KeyD"]) d1x += 1;
+        moveEntity(dog1, d1x, d1y, DIFFICULTY[state.difficulty].dogSpeed, dt);
+
+        let d2x = 0;
+        let d2y = 0;
+        if (keys["ArrowUp"]) d2y -= 1;
+        if (keys["ArrowDown"]) d2y += 1;
+        if (keys["ArrowLeft"]) d2x -= 1;
+        if (keys["ArrowRight"]) d2x += 1;
+        moveEntity(dog2, d2x, d2y, DIFFICULTY[state.difficulty].dogSpeed, dt);
+
+        moveRabbit(dt);
+        checkCatch();
+      }
+
+      drawForest();
+      requestAnimationFrame(animate);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (
+        ["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)
+      ) {
+        e.preventDefault();
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    restartBtn.addEventListener("click", startNewRun);
+    difficultyEl.addEventListener("change", startNewRun);
+    clearRecordsBtn.addEventListener("click", () => {
+      localStorage.removeItem(RECORDS_KEY);
+      renderRecords();
+    });
+
+    renderRecords();
+    startNewRun();
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Погоня за электронным зайцем</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101726;
+      --panel: #18243a;
+      --accent: #33d1ff;
+      --dog1: #ff9a3c;
+      --dog2: #8ce35d;
+      --text: #ecf2ff;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+    }
+
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #182846, var(--bg) 70%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .game-wrap {
+      width: min(1100px, 100%);
+      display: grid;
+      gap: 14px;
+    }
+
+    .hud {
+      background: var(--panel);
+      border: 1px solid #253452;
+      border-radius: 14px;
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(110px, 1fr));
+      gap: 8px;
+    }
+
+    .card {
+      background: #121d31;
+      border: 1px solid #233554;
+      border-radius: 10px;
+      padding: 10px;
+    }
+
+    .label {
+      font-size: 12px;
+      opacity: 0.8;
+      margin-bottom: 4px;
+    }
+
+    .value {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+
+    .dog1 {
+      color: var(--dog1);
+    }
+
+    .dog2 {
+      color: var(--dog2);
+    }
+
+    .controls {
+      font-size: 14px;
+      line-height: 1.35;
+      opacity: 0.95;
+    }
+
+    .setup {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    input,
+    select,
+    button {
+      border-radius: 10px;
+      border: 1px solid #28406a;
+      padding: 9px 12px;
+      background: #0f1829;
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    button {
+      background: var(--accent);
+      color: #03202a;
+      border: none;
+      cursor: pointer;
+      padding-inline: 16px;
+    }
+
+    .records {
+      background: #121d31;
+      border: 1px solid #233554;
+      border-radius: 10px;
+      padding: 10px;
+    }
+
+    .records ol {
+      margin-left: 18px;
+      line-height: 1.45;
+      font-size: 14px;
+    }
+
+    #game3d {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border: 1px solid #273b62;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+      background: #0d1423;
+    }
+
+    .status {
+      color: #ffd2dc;
+      min-height: 18px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <div class="hud">
+      <div class="stats">
+        <div class="card">
+          <div class="label">Время</div>
+          <div class="value" id="time">60</div>
+        </div>
+        <div class="card">
+          <div class="label">Общие очки</div>
+          <div class="value" id="totalScore">0</div>
+        </div>
+        <div class="card">
+          <div class="label dog1">Борзая 1</div>
+          <div class="value dog1" id="dog1Score">0</div>
+        </div>
+        <div class="card">
+          <div class="label dog2">Борзая 2</div>
+          <div class="value dog2" id="dog2Score">0</div>
+        </div>
+        <div class="card">
+          <div class="label">Сложность</div>
+          <div class="value" id="modeBadge">Нормально</div>
+        </div>
+      </div>
+      <div class="controls">
+        3D лес: деревья выступают препятствиями. Борзая 1: WASD, Борзая 2: стрелки. Поймайте зайца за 60 секунд.
+      </div>
+      <div class="setup">
+        <input id="playerName" type="text" maxlength="16" value="Игрок" />
+        <select id="difficulty">
+          <option value="easy">Легко</option>
+          <option value="normal" selected>Нормально</option>
+          <option value="hard">Сложно</option>
+        </select>
+        <button id="restartBtn">Новый забег</button>
+        <button id="clearRecordsBtn" type="button">Сброс рекордов</button>
+      </div>
+      <div class="status" id="status"></div>
+      <div class="records">
+        <div class="label">Таблица рекордов (топ-5)</div>
+        <ol id="recordsList"></ol>
+      </div>
+    </div>
+
+    <div id="game3d"></div>
+  </div>
+
+  <script src="https://unpkg.com/three@0.165.0/build/three.min.js"></script>
+  <script>
+
+    const gameRoot = document.getElementById("game3d");
+    const timeEl = document.getElementById("time");
+    const totalScoreEl = document.getElementById("totalScore");
+    const dog1ScoreEl = document.getElementById("dog1Score");
+    const dog2ScoreEl = document.getElementById("dog2Score");
+    const modeBadge = document.getElementById("modeBadge");
+    const difficultyEl = document.getElementById("difficulty");
+    const restartBtn = document.getElementById("restartBtn");
+    const clearRecordsBtn = document.getElementById("clearRecordsBtn");
+    const recordsList = document.getElementById("recordsList");
+    const playerNameEl = document.getElementById("playerName");
+    const statusEl = document.getElementById("status");
+
+    const keys = Object.create(null);
+    const GAME_TIME = 60;
+    const FIELD_SIZE = 260;
+    const CATCH_DISTANCE = 8;
+    const RECORDS_KEY = "borzoi-rabbit-records-3d";
+
+    const DIFFICULTY = {
+      easy: { label: "Легко", rabbitBaseSpeed: 12, rabbitMaxSpeed: 20, dogSpeed: 19, trees: 16 },
+      normal: { label: "Нормально", rabbitBaseSpeed: 15, rabbitMaxSpeed: 25, dogSpeed: 20, trees: 22 },
+      hard: { label: "Сложно", rabbitBaseSpeed: 18, rabbitMaxSpeed: 30, dogSpeed: 21, trees: 28 }
+    };
+
+    const state = {
+      running: true,
+      finished: false,
+      timeLeft: GAME_TIME,
+      totalScore: 0,
+      dog1Score: 0,
+      dog2Score: 0,
+      difficulty: "normal",
+      rabbitBaseSpeed: DIFFICULTY.normal.rabbitBaseSpeed,
+      rabbitMaxSpeed: DIFFICULTY.normal.rabbitMaxSpeed,
+      rabbitSpeed: DIFFICULTY.normal.rabbitBaseSpeed,
+      dogSpeed: DIFFICULTY.normal.dogSpeed
+    };
+
+    if (!window.THREE) {
+      statusEl.textContent = "Не удалось загрузить 3D библиотеку. Проверь интернет и перезапусти страницу.";
+      throw new Error("THREE is not loaded");
+    }
+
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+    } catch (err) {
+      statusEl.textContent = "Ваш браузер не поддерживает WebGL. Попробуйте другой браузер.";
+      throw err;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(gameRoot.clientWidth, gameRoot.clientHeight);
+    renderer.shadowMap.enabled = true;
+    gameRoot.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x09121f);
+    scene.fog = new THREE.Fog(0x09121f, 120, 320);
+
+    const camera = new THREE.PerspectiveCamera(55, gameRoot.clientWidth / gameRoot.clientHeight, 0.1, 1000);
+    camera.position.set(0, 160, 155);
+    camera.lookAt(0, 0, 0);
+
+    const hemi = new THREE.HemisphereLight(0xbfdcff, 0x263211, 0.8);
+    scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+    sun.position.set(60, 120, 40);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    scene.add(sun);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(FIELD_SIZE, FIELD_SIZE),
+      new THREE.MeshStandardMaterial({ color: 0x31572c, roughness: 0.95, metalness: 0.05 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const border = new THREE.Mesh(
+      new THREE.RingGeometry(FIELD_SIZE / 2 - 2, FIELD_SIZE / 2, 64),
+      new THREE.MeshBasicMaterial({ color: 0x6db3ff, side: THREE.DoubleSide })
+    );
+    border.rotation.x = -Math.PI / 2;
+    border.position.y = 0.05;
+    scene.add(border);
+
+    function createDog(color) {
+      const group = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.CapsuleGeometry(2.2, 3.6, 6, 12),
+        new THREE.MeshStandardMaterial({ color })
+      );
+      body.castShadow = true;
+      body.rotation.z = Math.PI / 2;
+      body.position.y = 2.4;
+      group.add(body);
+
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(1.5, 16, 16),
+        new THREE.MeshStandardMaterial({ color: 0xf5e5d0 })
+      );
+      head.position.set(3.8, 2.9, 0);
+      head.castShadow = true;
+      group.add(head);
+      scene.add(group);
+      return group;
+    }
+
+    const dog1Mesh = createDog(0xff9a3c);
+    const dog2Mesh = createDog(0x8ce35d);
+
+    const rabbitMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.8, 18, 18),
+      new THREE.MeshStandardMaterial({
+        color: 0xe690ff,
+        emissive: 0x5a2b73,
+        emissiveIntensity: 0.8
+      })
+    );
+    rabbitMesh.castShadow = true;
+    rabbitMesh.position.y = 1.8;
+    scene.add(rabbitMesh);
+
+    const trees = [];
+    const treeColliders = [];
+
+    function makeTree(x, z) {
+      const group = new THREE.Group();
+      group.position.set(x, 0, z);
+
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.9, 1.2, 6, 10),
+        new THREE.MeshStandardMaterial({ color: 0x6e4d2f, roughness: 1 })
+      );
+      trunk.position.y = 3;
+      trunk.castShadow = true;
+      group.add(trunk);
+
+      const crown = new THREE.Mesh(
+        new THREE.ConeGeometry(3.8, 8, 10),
+        new THREE.MeshStandardMaterial({ color: 0x2d6b2c, roughness: 0.9 })
+      );
+      crown.position.y = 9;
+      crown.castShadow = true;
+      group.add(crown);
+
+      scene.add(group);
+      trees.push(group);
+      treeColliders.push({ x, z, radius: 4.2 });
+    }
+
+    function clearForest() {
+      for (const t of trees) {
+        scene.remove(t);
+      }
+      trees.length = 0;
+      treeColliders.length = 0;
+    }
+
+    function inField(x, z) {
+      const r = FIELD_SIZE / 2 - 6;
+      return x * x + z * z <= r * r;
+    }
+
+    function collidesWithTree(x, z, radius) {
+      for (const t of treeColliders) {
+        const dx = x - t.x;
+        const dz = z - t.z;
+        if (dx * dx + dz * dz < (radius + t.radius) * (radius + t.radius)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function randomPos(minDistanceFromCenter = 15, radius = 0) {
+      const limit = FIELD_SIZE / 2 - 8 - radius;
+      for (let i = 0; i < 200; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        const d = minDistanceFromCenter + Math.random() * (limit - minDistanceFromCenter);
+        const x = Math.cos(a) * d;
+        const z = Math.sin(a) * d;
+        if (!collidesWithTree(x, z, radius)) {
+          return { x, z };
+        }
+      }
+      return { x: 0, z: 0 };
+    }
+
+    function rebuildForest() {
+      clearForest();
+      const treeCount = DIFFICULTY[state.difficulty].trees;
+      for (let i = 0; i < treeCount; i += 1) {
+        const p = randomPos(30, 4);
+        makeTree(p.x, p.z);
+      }
+    }
+
+    const dog1 = { mesh: dog1Mesh, x: -50, z: 0, radius: 3.5 };
+    const dog2 = { mesh: dog2Mesh, x: 50, z: 0, radius: 3.5 };
+    const rabbit = { mesh: rabbitMesh, x: 0, z: 30, radius: 2.2 };
+
+    function syncMeshes() {
+      dog1.mesh.position.set(dog1.x, 0, dog1.z);
+      dog2.mesh.position.set(dog2.x, 0, dog2.z);
+      rabbit.mesh.position.set(rabbit.x, 1.8, rabbit.z);
+    }
+
+    function setDifficulty(mode) {
+      state.difficulty = mode;
+      const cfg = DIFFICULTY[mode];
+      state.rabbitBaseSpeed = cfg.rabbitBaseSpeed;
+      state.rabbitMaxSpeed = cfg.rabbitMaxSpeed;
+      state.rabbitSpeed = cfg.rabbitBaseSpeed;
+      state.dogSpeed = cfg.dogSpeed;
+      modeBadge.textContent = cfg.label;
+      rebuildForest();
+    }
+
+    function moveEntity(entity, dx, dz, speed, dt) {
+      if (dx === 0 && dz === 0) {
+        return;
+      }
+      const len = Math.hypot(dx, dz);
+      const nx = dx / len;
+      const nz = dz / len;
+
+      const candidateX = entity.x + nx * speed * dt;
+      const candidateZ = entity.z + nz * speed * dt;
+      if (inField(candidateX, candidateZ) && !collidesWithTree(candidateX, candidateZ, entity.radius)) {
+        entity.x = candidateX;
+        entity.z = candidateZ;
+      }
+      entity.mesh.rotation.y = Math.atan2(nx, nz);
+    }
+
+    function distanceXZ(a, b) {
+      const dx = a.x - b.x;
+      const dz = a.z - b.z;
+      return Math.sqrt(dx * dx + dz * dz);
+    }
+
+    function moveRabbit(dt) {
+      const d1 = distanceXZ(rabbit, dog1);
+      const d2 = distanceXZ(rabbit, dog2);
+      const hunter = d1 < d2 ? dog1 : dog2;
+      const dx = rabbit.x - hunter.x;
+      const dz = rabbit.z - hunter.z;
+      moveEntity(rabbit, dx, dz, state.rabbitSpeed, dt);
+    }
+
+    function catchRabbit() {
+      const d1 = distanceXZ(rabbit, dog1);
+      const d2 = distanceXZ(rabbit, dog2);
+      if (d1 <= CATCH_DISTANCE || d2 <= CATCH_DISTANCE) {
+        state.totalScore += 10;
+        if (d1 <= d2) {
+          state.dog1Score += 1;
+        } else {
+          state.dog2Score += 1;
+        }
+        const pos = randomPos(20, rabbit.radius);
+        rabbit.x = pos.x;
+        rabbit.z = pos.z;
+      }
+    }
+
+    function updateHUD() {
+      timeEl.textContent = state.timeLeft.toString();
+      totalScoreEl.textContent = state.totalScore.toString();
+      dog1ScoreEl.textContent = state.dog1Score.toString();
+      dog2ScoreEl.textContent = state.dog2Score.toString();
+    }
+
+    function safeName(v) {
+      const t = (v || "").trim();
+      return t ? t.slice(0, 16) : "Игрок";
+    }
+
+    function loadRecords() {
+      try {
+        const raw = localStorage.getItem(RECORDS_KEY);
+        if (!raw) {
+          return [];
+        }
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function saveRecords(records) {
+      localStorage.setItem(RECORDS_KEY, JSON.stringify(records.slice(0, 5)));
+    }
+
+    function renderRecords() {
+      const records = loadRecords();
+      recordsList.innerHTML = "";
+      if (records.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = "Пока нет рекордов.";
+        recordsList.appendChild(li);
+        return;
+      }
+      for (const rec of records) {
+        const li = document.createElement("li");
+        li.textContent = rec.name + " — " + rec.score + " очк. (" + rec.mode + ")";
+        recordsList.appendChild(li);
+      }
+    }
+
+    function registerRecord() {
+      try {
+        const records = loadRecords();
+        records.push({
+          name: safeName(playerNameEl.value),
+          score: state.totalScore,
+          mode: DIFFICULTY[state.difficulty].label
+        });
+        records.sort((a, b) => b.score - a.score);
+        saveRecords(records);
+        renderRecords();
+      } catch (err) {
+        statusEl.textContent = "Не удалось сохранить рекорд в этом режиме браузера.";
+      }
+    }
+
+    function resetGame() {
+      state.running = true;
+      state.finished = false;
+      state.timeLeft = GAME_TIME;
+      state.totalScore = 0;
+      state.dog1Score = 0;
+      state.dog2Score = 0;
+      state.rabbitSpeed = state.rabbitBaseSpeed;
+      statusEl.textContent = "";
+
+      const p1 = randomPos(30, dog1.radius);
+      const p2 = randomPos(30, dog2.radius);
+      const pr = randomPos(20, rabbit.radius);
+      dog1.x = p1.x;
+      dog1.z = p1.z;
+      dog2.x = p2.x;
+      dog2.z = p2.z;
+      rabbit.x = pr.x;
+      rabbit.z = pr.z;
+      syncMeshes();
+      updateHUD();
+    }
+
+    let timerInterval = null;
+    function startTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+      }
+      timerInterval = setInterval(() => {
+        if (!state.running) {
+          return;
+        }
+        state.timeLeft -= 1;
+        const progress = 1 - state.timeLeft / GAME_TIME;
+        state.rabbitSpeed =
+          state.rabbitBaseSpeed + (state.rabbitMaxSpeed - state.rabbitBaseSpeed) * progress;
+        if (state.timeLeft <= 0) {
+          state.timeLeft = 0;
+          state.running = false;
+          if (!state.finished) {
+            state.finished = true;
+            registerRecord();
+            statusEl.textContent = "Финиш! Нажми \"Новый забег\" для следующего раунда.";
+          }
+        }
+        updateHUD();
+      }, 1000);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      keys[e.code] = true;
+      if (
+        ["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)
+      ) {
+        e.preventDefault();
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    function startNewRun() {
+      keys["KeyW"] = false;
+      keys["KeyA"] = false;
+      keys["KeyS"] = false;
+      keys["KeyD"] = false;
+      keys["ArrowUp"] = false;
+      keys["ArrowDown"] = false;
+      keys["ArrowLeft"] = false;
+      keys["ArrowRight"] = false;
+      setDifficulty(difficultyEl.value);
+      resetGame();
+      prev = performance.now();
+      startTimer();
+    }
+
+    difficultyEl.addEventListener("change", () => {
+      startNewRun();
+    });
+
+    restartBtn.addEventListener("click", () => {
+      startNewRun();
+    });
+
+    clearRecordsBtn.addEventListener("click", () => {
+      localStorage.removeItem(RECORDS_KEY);
+      renderRecords();
+    });
+
+    window.addEventListener("resize", () => {
+      renderer.setSize(gameRoot.clientWidth, gameRoot.clientHeight);
+      camera.aspect = gameRoot.clientWidth / gameRoot.clientHeight;
+      camera.updateProjectionMatrix();
+    });
+
+    let prev = performance.now();
+    function animate(now) {
+      const dt = Math.min((now - prev) / 1000, 0.033);
+      prev = now;
+
+      if (state.running) {
+        let d1x = 0;
+        let d1z = 0;
+        if (keys["KeyW"]) d1z -= 1;
+        if (keys["KeyS"]) d1z += 1;
+        if (keys["KeyA"]) d1x -= 1;
+        if (keys["KeyD"]) d1x += 1;
+        moveEntity(dog1, d1x, d1z, state.dogSpeed, dt);
+
+        let d2x = 0;
+        let d2z = 0;
+        if (keys["ArrowUp"]) d2z -= 1;
+        if (keys["ArrowDown"]) d2z += 1;
+        if (keys["ArrowLeft"]) d2x -= 1;
+        if (keys["ArrowRight"]) d2x += 1;
+        moveEntity(dog2, d2x, d2z, state.dogSpeed, dt);
+
+        moveRabbit(dt);
+        catchRabbit();
+      }
+
+      syncMeshes();
+      camera.lookAt(0, 0, 0);
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+
+    renderRecords();
+    startNewRun();
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

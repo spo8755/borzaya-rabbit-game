@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Погоня за электронным зайцем — автономно</title>
+  <style>
+    body { margin: 0; background: #101726; color: #ecf2ff; font-family: Segoe UI, sans-serif; display: grid; place-items: center; min-height: 100vh; }
+    .wrap { width: min(1000px, 96vw); display: grid; gap: 10px; position: relative; }
+    .hud { background: #18243a; border: 1px solid #2a3c60; border-radius: 12px; padding: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .chip { background:#111c2f; border:1px solid #233554; border-radius:8px; padding:6px 10px; }
+    button, select { border: none; border-radius: 8px; padding: 8px 10px; text-decoration: none; }
+    button { background: #33d1ff; color: #06202a; font-weight: 700; cursor: pointer; }
+    #game { width: 100%; aspect-ratio: 16/9; border-radius: 12px; border: 1px solid #2a3c60; background: #0d1423; }
+    .overlay {
+      position: absolute; inset: 58px 0 0 0; border-radius: 12px; display: grid; place-items: center;
+      background: rgba(8, 12, 25, 0.78); text-align: center; padding: 16px;
+    }
+    .overlay-card { background: #111c2f; border: 1px solid #2a3c60; border-radius: 12px; padding: 16px; max-width: 520px; }
+    .overlay h2 { margin: 0 0 10px; }
+    .overlay p { margin: 0 0 14px; line-height: 1.4; }
+    .mobile-pad { display: none; gap: 6px; grid-template-columns: repeat(3, 56px); justify-content: center; margin-top: 8px; }
+    .pad-btn { width: 56px; height: 56px; border-radius: 12px; border: 1px solid #2a3c60; background: #0f1829; color: #ecf2ff; font-weight: 700; }
+    @media (max-width: 820px) { .mobile-pad { display: grid; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div class="chip">Время: <b id="time">60</b></div>
+      <div class="chip">Очки: <b id="score">0</b></div>
+      <div class="chip">Поимок: <b id="s1">0</b></div>
+      <select id="mode"><option value="easy">Легко</option><option value="normal" selected>Нормально</option><option value="hard">Сложно</option></select>
+      <select id="coat">
+        <option value="gold" selected>Окрас: Золотистая</option>
+        <option value="white">Окрас: Белая</option>
+        <option value="gray">Окрас: Серая</option>
+        <option value="black">Окрас: Черная</option>
+      </select>
+      <button id="restart">Новый забег</button>
+      <button id="pause">Пауза</button>
+    </div>
+    <canvas id="game" width="960" height="540"></canvas>
+
+    <div id="startOverlay" class="overlay">
+      <div class="overlay-card">
+        <h2>Погоня за электронным зайцем</h2>
+        <p>Управление: стрелки. На телефоне используйте кнопки ниже. Поймайте зайца как можно чаще за 60 секунд.</p>
+        <button id="startBtn">Начать игру</button>
+      </div>
+    </div>
+
+    <div class="mobile-pad" id="mobilePad">
+      <button class="pad-btn" data-key="ArrowUp">↑</button><div></div><div></div>
+      <button class="pad-btn" data-key="ArrowLeft">←</button><button class="pad-btn" data-key="ArrowDown">↓</button><button class="pad-btn" data-key="ArrowRight">→</button>
+      <div></div><div></div><div></div>
+    </div>
+  </div>
+  <script>
+    const c = document.getElementById("game"), x = c.getContext("2d");
+    const el = { t: time, score, s1, mode, coat, restart, pause, startBtn, startOverlay };
+    const keys = {};
+    const cfg = { easy:{d:145,r0:90,r1:150,trees:9}, normal:{d:155,r0:105,r1:180,trees:13}, hard:{d:165,r0:120,r1:215,trees:17} };
+    const coats = {
+      gold: { base:"#d8a15d", shadow:"#b97e3f", light:"#efd1a2", paws:"#d8c6a7" },
+      white: { base:"#e6e6e6", shadow:"#cfcfcf", light:"#ffffff", paws:"#d9d9d9" },
+      gray: { base:"#8f969e", shadow:"#737b84", light:"#bcc3ca", paws:"#9aa1a8" },
+      black: { base:"#2b3038", shadow:"#1f232a", light:"#555b66", paws:"#3a404a" }
+    };
+    const W=1200,H=760,T=60;
+    const st = { run:false,paused:false,time:T,score:0,s1:0,mode:"normal",coat:"gold",rs:cfg.normal.r0, gait:0 };
+    const d1={x:180,y:390,r:24,c:"#ff9a3c",facingX:1}, r={x:600,y:390,r:18,c:"#f08cff",facingX:-1};
+    let trees=[], timer=null, prev=performance.now();
+
+    const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+    const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+    const rnd=(m)=>({x:m+Math.random()*(W-m*2),y:m+Math.random()*(H-m*2)});
+    const hit=(x0,y0,rr)=>trees.some(t=>((x0-t.x)**2+(y0-t.y)**2)<(rr+t.r)**2);
+
+    function place(o,m){ for(let i=0;i<200;i++){const p=rnd(m); if(!hit(p.x,p.y,o.r)){o.x=p.x;o.y=p.y;return;}} o.x=W/2;o.y=H/2; }
+    function forest(){ trees=[]; for(let i=0;i<cfg[st.mode].trees;i++){const p=rnd(80); trees.push({x:p.x,y:p.y,r:34+Math.random()*10,h:70+Math.random()*35});}}
+    function hud(){ el.t.textContent=st.time; el.score.textContent=st.score; el.s1.textContent=st.s1; }
+    function move(o,dx,dy,s,dt){ if(!dx&&!dy)return; const l=Math.hypot(dx,dy),nx=dx/l,ny=dy/l; const xx=clamp(o.x+nx*s*dt,o.r,W-o.r), yy=clamp(o.y+ny*s*dt,o.r,H-o.r); if(!hit(xx,yy,o.r-2)){o.x=xx;o.y=yy;} if(dx!==0) o.facingX=dx>0?1:-1; }
+    const proj=(X,Y,Z=0)=>{const h=c.height*.22, k=clamp((Y/H)*.9+.15,.15,1.05); return {x:(X/W)*c.width,y:h+k*(c.height-h)-Z*k,k}; };
+    function drawTree(t){const p=proj(t.x,t.y),tw=10*p.k,th=t.h*.52*p.k,cr=t.r*1.1*p.k; x.fillStyle="#6f4a2b"; x.fillRect(p.x-tw/2,p.y-th,tw,th); x.fillStyle="#2f7b2b"; x.beginPath(); x.arc(p.x,p.y-th,cr,0,7); x.fill();}
+    function drawDog(o, n) {
+      const p = proj(o.x, o.y);
+      const rr = o.r * p.k;
+      const coat = coats[st.coat];
+      const stride = Math.sin(st.gait);
+      const facing = o.facingX || 1;
+
+      x.save();
+      x.translate(p.x, p.y);
+      x.scale(facing, 1);
+
+      const bx = 0, by = -rr * 0.18;
+
+      // Тень под собакой
+      x.fillStyle = "rgba(0,0,0,0.22)";
+      x.beginPath();
+      x.ellipse(bx, by + rr * 1.08, rr * 1.4, rr * 0.28, 0, 0, 7);
+      x.fill();
+
+      // Задние лапы (рисуются за телом)
+      const legH = rr * 1.05;
+      const legW = Math.max(2, rr * 0.19);
+      const legY = by + rr * 0.45;
+      const legPhaseA = stride * rr * 0.22;
+      const legPhaseB = -stride * rr * 0.22;
+
+      x.fillStyle = coat.shadow;
+      // задняя левая
+      x.beginPath();
+      x.roundRect(bx - rr * 0.62 + legPhaseB * 0.25, legY, legW, legH * 0.82, 3);
+      x.fill();
+      // задняя правая
+      x.beginPath();
+      x.roundRect(bx - rr * 0.30 + legPhaseA * 0.25, legY, legW, legH * 0.82, 3);
+      x.fill();
+
+      // Тело — борзая: длинное, с горбом на пояснице
+      x.fillStyle = coat.shadow;
+      x.beginPath();
+      x.moveTo(bx - rr * 1.1, by + rr * 0.42);
+      x.bezierCurveTo(bx - rr * 1.1, by - rr * 0.05, bx - rr * 0.2, by - rr * 0.62, bx + rr * 0.2, by - rr * 0.55);
+      x.bezierCurveTo(bx + rr * 0.7, by - rr * 0.48, bx + rr * 1.12, by - rr * 0.18, bx + rr * 1.12, by + rr * 0.42);
+      x.closePath();
+      x.fill();
+
+      x.fillStyle = coat.base;
+      x.beginPath();
+      x.moveTo(bx - rr * 1.05, by + rr * 0.36);
+      x.bezierCurveTo(bx - rr * 1.05, by - rr * 0.1, bx - rr * 0.22, by - rr * 0.7, bx + rr * 0.18, by - rr * 0.62);
+      x.bezierCurveTo(bx + rr * 0.65, by - rr * 0.55, bx + rr * 1.06, by - rr * 0.22, bx + rr * 1.06, by + rr * 0.36);
+      x.closePath();
+      x.fill();
+
+      // Блик шерсти
+      x.fillStyle = coat.light;
+      x.beginPath();
+      x.ellipse(bx + rr * 0.05, by - rr * 0.38, rr * 0.55, rr * 0.18, -0.25, 0, 7);
+      x.fill();
+
+      // Поджатый живот
+      x.fillStyle = coat.shadow;
+      x.beginPath();
+      x.ellipse(bx + rr * 0.1, by + rr * 0.34, rr * 0.58, rr * 0.12, 0.1, 0, 7);
+      x.fill();
+
+      // Хвост (длинный серп вниз) — сзади
+      x.strokeStyle = coat.base;
+      x.lineWidth = Math.max(2, rr * 0.15);
+      x.lineCap = "round";
+      x.beginPath();
+      x.moveTo(bx - rr * 1.02, by + rr * 0.18);
+      x.quadraticCurveTo(
+        bx - rr * 1.55 + stride * rr * 0.18,
+        by + rr * 0.55 + Math.abs(stride) * rr * 0.12,
+        bx - rr * 1.42 + stride * rr * 0.28,
+        by + rr * 1.02
+      );
+      x.stroke();
+
+      // Шея — изогнутая, высокая
+      x.fillStyle = coat.base;
+      x.beginPath();
+      x.moveTo(bx + rr * 0.72, by - rr * 0.52);
+      x.bezierCurveTo(bx + rr * 0.88, by - rr * 0.68, bx + rr * 0.92, by - rr * 1.05, bx + rr * 0.78, by - rr * 1.2);
+      x.bezierCurveTo(bx + rr * 0.66, by - rr * 1.32, bx + rr * 0.52, by - rr * 1.08, bx + rr * 0.54, by - rr * 0.72);
+      x.closePath();
+      x.fill();
+
+      // Голова — вытянутая, как у борзой
+      const hx = bx + rr * 1.08, hy = by - rr * 1.16;
+      x.fillStyle = coat.base;
+      x.beginPath();
+      x.ellipse(hx, hy, rr * 0.52, rr * 0.33, -0.18, 0, 7);
+      x.fill();
+
+      // Морда (длинная)
+      x.beginPath();
+      x.ellipse(hx + rr * 0.52, hy + rr * 0.12, rr * 0.42, rr * 0.19, 0.12, 0, 7);
+      x.fill();
+
+      // Нос
+      x.fillStyle = "#1a0f08";
+      x.beginPath();
+      x.ellipse(hx + rr * 0.93, hy + rr * 0.18, rr * 0.08, rr * 0.07, 0, 0, 7);
+      x.fill();
+
+      // Глаз
+      x.fillStyle = "#0b111b";
+      x.beginPath();
+      x.arc(hx + rr * 0.2, hy - rr * 0.1, Math.max(1.5, rr * 0.07), 0, 7);
+      x.fill();
+      x.fillStyle = "rgba(255,255,255,0.55)";
+      x.beginPath();
+      x.arc(hx + rr * 0.22, hy - rr * 0.13, Math.max(0.6, rr * 0.03), 0, 7);
+      x.fill();
+
+      // Ухо (складчатое, прилегающее)
+      x.fillStyle = coat.shadow;
+      x.beginPath();
+      x.moveTo(hx - rr * 0.08, hy - rr * 0.28);
+      x.bezierCurveTo(
+        hx - rr * 0.12 + stride * rr * 0.06, hy - rr * 0.62,
+        hx + rr * 0.14, hy - rr * 0.62,
+        hx + rr * 0.18, hy - rr * 0.28
+      );
+      x.closePath();
+      x.fill();
+
+      // Передние лапы (рисуются поверх тела)
+      x.fillStyle = coat.base;
+      x.beginPath();
+      x.roundRect(bx + rr * 0.3 + legPhaseA * 0.3, legY, legW, legH, 3);
+      x.fill();
+      x.fillStyle = coat.paws;
+      x.beginPath();
+      x.roundRect(bx + rr * 0.3 + legPhaseA * 0.3, legY + legH * 0.62, legW, legH * 0.38, 3);
+      x.fill();
+
+      x.fillStyle = coat.base;
+      x.beginPath();
+      x.roundRect(bx + rr * 0.62 + legPhaseB * 0.3, legY, legW, legH, 3);
+      x.fill();
+      x.fillStyle = coat.paws;
+      x.beginPath();
+      x.roundRect(bx + rr * 0.62 + legPhaseB * 0.3, legY + legH * 0.62, legW, legH * 0.38, 3);
+      x.fill();
+
+      x.restore();
+    }
+    function drawRabbit(){
+      const p=proj(r.x,r.y), rr=r.r*p.k;
+      const facing = r.facingX || -1;
+      const hop = Math.abs(Math.sin(st.gait * 1.3)) * rr * 0.18;
+
+      x.save();
+      x.translate(p.x, p.y - hop);
+      x.scale(facing, 1);
+
+      // Тень
+      x.fillStyle = "rgba(0,0,0,0.18)";
+      x.beginPath();
+      x.ellipse(0, rr * 0.72 + hop * 0.5, rr * 0.9, rr * 0.2, 0, 0, 7);
+      x.fill();
+
+      // Хвост-помпон
+      x.fillStyle = "#fff5ff";
+      x.beginPath();
+      x.arc(-rr * 0.78, -rr * 0.08, rr * 0.3, 0, 7);
+      x.fill();
+
+      // Тело
+      x.fillStyle = r.c;
+      x.beginPath();
+      x.ellipse(0, 0, rr * 0.85, rr * 0.62, -0.12, 0, 7);
+      x.fill();
+
+      // Задние лапы — мощные
+      x.fillStyle = "#d08cda";
+      x.beginPath();
+      x.ellipse(-rr * 0.48, rr * 0.42, rr * 0.52, rr * 0.22, 0.25, 0, 7);
+      x.fill();
+
+      // Голова
+      x.fillStyle = r.c;
+      x.beginPath();
+      x.ellipse(rr * 0.62, -rr * 0.28, rr * 0.46, rr * 0.4, 0.1, 0, 7);
+      x.fill();
+
+      // Уши
+      x.fillStyle = "#ffd7ff";
+      x.beginPath();
+      x.ellipse(rr * 0.46, -rr * 1.04, rr * 0.15, rr * 0.56, -0.08, 0, 7);
+      x.fill();
+      x.beginPath();
+      x.ellipse(rr * 0.76, -rr * 1.02, rr * 0.15, rr * 0.56, 0.12, 0, 7);
+      x.fill();
+      // Внутренность ушей
+      x.fillStyle = "#ff9aff";
+      x.beginPath();
+      x.ellipse(rr * 0.46, -rr * 1.04, rr * 0.07, rr * 0.38, -0.08, 0, 7);
+      x.fill();
+      x.beginPath();
+      x.ellipse(rr * 0.76, -rr * 1.02, rr * 0.07, rr * 0.38, 0.12, 0, 7);
+      x.fill();
+
+      // Передние лапы
+      x.fillStyle = "#e4b5e7";
+      x.beginPath();
+      x.ellipse(rr * 0.3, rr * 0.48, rr * 0.35, rr * 0.18, -0.1, 0, 7);
+      x.fill();
+      x.beginPath();
+      x.ellipse(rr * 0.6, rr * 0.5, rr * 0.32, rr * 0.16, 0.1, 0, 7);
+      x.fill();
+
+      // Глаз
+      x.fillStyle = "#0b111b";
+      x.beginPath();
+      x.arc(rr * 0.82, -rr * 0.35, Math.max(1.5, rr * 0.09), 0, 7);
+      x.fill();
+      x.fillStyle = "rgba(255,255,255,0.6)";
+      x.beginPath();
+      x.arc(rr * 0.85, -rr * 0.38, Math.max(0.6, rr * 0.04), 0, 7);
+      x.fill();
+
+      // Нос
+      x.fillStyle = "#cc55bb";
+      x.beginPath();
+      x.ellipse(rr * 1.06, -rr * 0.14, rr * 0.09, rr * 0.07, 0, 0, 7);
+      x.fill();
+
+      x.restore();
+    }
+    function draw(){
+      const g=x.createLinearGradient(0,0,0,c.height); g.addColorStop(0,"#0a1830"); g.addColorStop(.45,"#1b2d4e"); g.addColorStop(1,"#284526");
+      x.fillStyle=g; x.fillRect(0,0,c.width,c.height);
+      const q=[...trees.map(t=>["t",t.y,t]),["1",d1.y,d1],["r",r.y,r]].sort((a,b)=>a[1]-b[1]);
+      for(const i of q){if(i[0]==="t")drawTree(i[2]); else if(i[0]==="r")drawRabbit(); else drawDog(i[2],i[0]);}
+      if (!st.run) {
+        x.fillStyle = "rgba(0,0,0,.45)"; x.fillRect(0,0,c.width,c.height);
+        x.fillStyle = "#fff"; x.textAlign = "center"; x.font = "bold 34px Segoe UI";
+        x.fillText(st.paused ? "Пауза" : "Раунд завершен", c.width/2, c.height/2);
+      }
+    }
+    function tick(now){
+      const dt=Math.min((now-prev)/1000,.033); prev=now;
+      if(st.run && !st.paused){
+        let ax=0,ay=0;
+        if(keys.ArrowUp)ay--; if(keys.ArrowDown)ay++; if(keys.ArrowLeft)ax--; if(keys.ArrowRight)ax++;
+        move(d1,ax,ay,cfg[st.mode].d,dt);
+        const moving = ax !== 0 || ay !== 0;
+        st.gait += moving ? dt * 14 : dt * 5;
+        const rdx=r.x-d1.x, rdy=r.y-d1.y;
+        if(rdx!==0) r.facingX=rdx>0?1:-1;
+        move(r,rdx,rdy,st.rs,dt);
+        const a=dist(r,d1); if(a<=38){st.score+=10; st.s1++; place(r,50);}
+      }
+      draw(); requestAnimationFrame(tick);
+    }
+    function start(){
+      st.run=true; st.paused=false; st.time=T; st.score=0; st.s1=0; st.rs=cfg[st.mode].r0; st.gait=0;
+      forest(); place(d1,60); place(r,60); hud(); prev=performance.now();
+      el.pause.textContent = "Пауза";
+      if(timer)clearInterval(timer);
+      timer=setInterval(()=>{
+        if(!st.run || st.paused)return;
+        st.time--;
+        const p=1-st.time/T; st.rs=cfg[st.mode].r0+(cfg[st.mode].r1-cfg[st.mode].r0)*p;
+        if(st.time<=0){st.time=0; st.run=false;}
+        hud();
+      },1000);
+    }
+    function togglePause(){
+      if(!st.run) return;
+      st.paused = !st.paused;
+      el.pause.textContent = st.paused ? "Продолжить" : "Пауза";
+    }
+
+    addEventListener("keydown",e=>{keys[e.code]=true; if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code)) e.preventDefault();});
+    addEventListener("keyup",e=>keys[e.code]=false);
+    el.mode.addEventListener("change",()=>{st.mode=el.mode.value; start();});
+    el.coat.addEventListener("change",()=>{st.coat=el.coat.value;});
+    el.restart.addEventListener("click",start);
+    el.pause.addEventListener("click",togglePause);
+    el.startBtn.addEventListener("click",()=>{el.startOverlay.style.display="none"; start();});
+
+    document.querySelectorAll(".pad-btn").forEach((btn)=>{
+      const k = btn.dataset.key;
+      const on = (e)=>{ e.preventDefault(); keys[k]=true; };
+      const off = (e)=>{ e.preventDefault(); keys[k]=false; };
+      btn.addEventListener("pointerdown", on);
+      btn.addEventListener("pointerup", off);
+      btn.addEventListener("pointercancel", off);
+      btn.addEventListener("pointerleave", off);
+    });
+
+    draw();
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
